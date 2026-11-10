@@ -22,6 +22,8 @@ export const queryKeys = {
   plugins: ['plugins'] as const,
   /** 本地插件热重载开关与监听状态（插件面板） */
   localPluginHmr: ['local_plugin_hmr'] as const,
+  /** 本地插件目录的 package.json 预览（发布对话框，按目录区分） */
+  pluginPackage: (dir: string) => ['plugin_package', dir] as const,
   /** dsh 档案列表 */
   profiles: ['profiles'] as const,
   /** 某一档案的可迁移插件与数据（迁移对话框，按源档案 id 区分） */

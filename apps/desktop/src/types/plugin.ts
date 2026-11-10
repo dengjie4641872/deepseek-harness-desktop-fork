@@ -128,3 +128,18 @@ export interface MigrateReport {
   skipped: MigrationDataKind[]
   failures: MigrationFailure[]
 }
+
+/** Rust 侧 service::plugin::publish::PublishPackage 的序列化形态 */
+export interface PublishPackage {
+  name: string
+  version: string
+  private: boolean
+}
+
+/** Rust 侧 service::plugin::publish::PublishReport 的序列化形态 */
+export interface PublishReport {
+  name: string
+  version: string
+  /** 未指定时使用本机 npm 配置的默认 registry */
+  registry: string | null
+}

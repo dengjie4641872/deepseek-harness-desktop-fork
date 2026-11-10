@@ -46,6 +46,7 @@ mod patch_guard;
 mod patch_yaml;
 mod preset;
 mod process;
+mod publish;
 pub mod recovery;
 mod retire;
 pub mod snapshot;
@@ -63,6 +64,7 @@ pub(crate) use hmr::{status as local_plugin_hmr_status, sync_layer as local_plug
 pub(crate) use install::harness_prefer_bundled_pnpm_from;
 pub(crate) use install::local_spec_from_path;
 pub(crate) use install::packument;
+pub(crate) use publish::{PublishPackage, PublishReport, inspect_package, publish};
 pub use install::{
     IncompatibleVersion, PolicyBlockedVersion, allow_policy_versions, allow_version_exemptions,
     inspect_specs, install, install_specs, remove_many, update_many,

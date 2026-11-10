@@ -394,6 +394,19 @@ describe('non-registry spec search results', () => {
   })
 })
 
+describe('publish plugin entry', () => {
+  it('stays hidden until advanced options are enabled and opens the dialog on press', () => {
+    render(<ConfigPlugin />)
+    expect(screen.queryByRole('button', { name: 'plugins.publish' })).toBeNull()
+    expect(screen.queryByText('plugins.publish_entry_hint')).toBeNull()
+
+    showAdvanced()
+    expect(screen.getByText('plugins.publish_entry_hint').textContent).toBe('plugins.publish_entry_hint')
+    fireEvent.click(screen.getByRole('button', { name: 'plugins.publish' }))
+    expect(openDialog).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe('local plugin hot reload switch', () => {
   it('hides the whole hot reload block unless advanced options are enabled', () => {
     hmrStatus.data = { enabled: true, watching: false, patchPath: null, roots: [] }

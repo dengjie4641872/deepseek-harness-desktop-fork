@@ -17,6 +17,7 @@ import { Panel } from '@/components/panel'
 import { queryKeys } from '@/config/query-keys'
 import { useDshPluginsManager } from '@/hooks/use-plugins-manager'
 import { store } from '@/store'
+import { PublishPluginDialog } from '@/ui/dialog/publish-plugin'
 import { silence } from '@/utils/silence'
 import { toast } from '@/utils/toast'
 
@@ -103,6 +104,7 @@ export function ConfigPlugin() {
   const upgradable = managedPlugins.filter(plugin => (plugin.updateAvailable || plugin.error != null) && !rowBusy(plugin.id))
 
   const openDialog = useOverlay(Modal)
+  const openPublishDialog = useOverlay(PublishPluginDialog)
 
   const snapshot = useMutation({
     mutationFn: (id: string) => invoke<void>('snapshot_plugin', { id }),
@@ -779,6 +781,21 @@ export function ConfigPlugin() {
               <If cond={hmr.data != null && !hmr.data.watching}>
                 <Description className="text-[10px] text-warning">{t('plugins.hmr_idle')}</Description>
               </If>
+            </div>
+            <div className="flex flex-col gap-1 px-1">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-ink">{t('plugins.publish')}</span>
+                <Button
+                  size="sm"
+                  variant="tertiary"
+                  className="h-7 shrink-0"
+                  onPress={() => void openPublishDialog()}
+                >
+                  <Rocket className="size-3.5" />
+                  {t('plugins.publish')}
+                </Button>
+              </div>
+              <Description className="text-[10px] text-muted/70">{t('plugins.publish_entry_hint')}</Description>
             </div>
           </If>
 

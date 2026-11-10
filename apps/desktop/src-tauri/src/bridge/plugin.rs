@@ -419,6 +419,22 @@ pub async fn pick_local_plugin_dir(app_handle: AppHandle) -> Result<Option<Strin
 }
 
 #[tauri::command]
+pub async fn inspect_local_plugin_package(dir: String) -> Result<plugin::PublishPackage, String> {
+    plugin::inspect_package(&dir)
+}
+
+#[tauri::command]
+pub async fn publish_local_plugin(
+    app_handle: AppHandle,
+    window: Window,
+    dir: String,
+    registry: Option<String>,
+) -> Result<plugin::PublishReport, String> {
+    let profile = instances::window_profile(&app_handle, window.label());
+    instances::scope(profile, plugin::publish(&app_handle, &dir, registry)).await
+}
+
+#[tauri::command]
 pub async fn delete_plugin_backup(
     app_handle: AppHandle,
     window: Window,

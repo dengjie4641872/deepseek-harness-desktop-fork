@@ -1291,6 +1291,8 @@ pub fn handler() -> impl Fn(Invoke<ElectronRuntime>) -> bool + Send + Sync + 'st
         crate::bridge::get_local_plugin_hmr,
         crate::bridge::set_local_plugin_hmr,
         crate::bridge::pick_local_plugin_dir,
+        crate::bridge::inspect_local_plugin_package,
+        crate::bridge::publish_local_plugin,
         crate::bridge::cancel_plugin_processes,
         crate::bridge::allow_plugin_versions,
         crate::bridge::allow_plugin_policy_versions,
