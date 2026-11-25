@@ -49,7 +49,6 @@ mod process;
 mod publish;
 pub mod recovery;
 mod retire;
-pub mod snapshot;
 pub mod update;
 pub mod verify;
 pub mod watch;

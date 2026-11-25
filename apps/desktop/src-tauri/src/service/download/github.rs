@@ -13,9 +13,9 @@
 use crate::config;
 
 /// GitHub API 地址（未认证限流 60 次/小时/IP，仅供每次启动检查一次）
-const DSH_PKG_GITHUB_API: &str = "https://api.github.com/repos/dsh-tauri-desk/deepseek-harness-pkg";
+const DSH_PKG_GITHUB_API: &str = "https://api.github.com/repos/dsh-tauri/deepseek-harness-pkg";
 /// pkg 仓库 HTML 来源；`releases.atom` 走 github.com 而非 api.github.com，不受未认证限流约束。
-const DSH_PKG_REPO: &str = "https://github.com/dsh-tauri-desk/deepseek-harness-pkg";
+const DSH_PKG_REPO: &str = "https://github.com/dsh-tauri/deepseek-harness-pkg";
 const GITHUB_RELEASES_PAGE_SIZE: usize = 100;
 
 /// 最新 Harness 发行版信息（版本 tag + 对应 commit hash）
@@ -36,7 +36,7 @@ fn github_client<R: tauri::Runtime>(
 ) -> Result<reqwest::Client, String> {
     config::proxy::http_client_builder(app_handle)?
         .user_agent("deepseek-harness-desktop")
-        .timeout(std::time::Duration::from_secs(5))
+        .timeout(std::time::Duration::from_secs(15))
         .build()
         .map_err(|e| format!("Failed to create HTTP client: {}", e))
 }
@@ -242,6 +242,9 @@ async fn fetch_dsh_digest_from_expanded_assets(
 ///
 /// 修复前：api.github.com 一限流 `fetch_latest_dsh_pkg_info` 直接返回 Err，
 /// `check_dsh_update` 静默跳过，导致上游 rc.8 发布后桌面端迟迟不出现更新提示。
+/// 现在每一层兜底失败都带来源前缀（DSH_ATOM / DSH_EXPANDED / DSH_RELEASE_ASSET_MISSING），
+/// `check_dsh_update` 统一以 DSH_UPDATE_CHECK_FAILED 记录，日志能看出是限流、
+/// 网络还是解析失败。
 ///
 /// 预览版（Pre-release label 或 tag 命名，见 [`is_preview_tag`]）不参与更新判定：
 /// 最新 release 恰好是预览版时**不直接推给用户**，而是由 [`fetch_latest_non_preview`]
@@ -252,11 +255,8 @@ pub async fn fetch_latest_dsh_pkg_info(
     app_handle: &crate::AppHandle,
 ) -> Result<LatestDshPkg, String> {
     let client = github_client(app_handle)?;
-    let expected_name = config::get_dsh_download_url()?
-        .rsplit('/')
-        .next()
-        .ok_or_else(|| "Missing DSH asset filename".to_string())?
-        .to_string();
+    let core_asar = config::get_store_dat_setting(app_handle).core_asar;
+    let expected_name = config::dsh_pkg_asset_name(core_asar)?;
 
     // 1. 首选 GitHub API 拉最新 release（含 tag + 资产 + 可信摘要）
     let api_release = match fetch_releases_latest(&client).await {
@@ -328,7 +328,7 @@ pub async fn fetch_latest_dsh_pkg_info(
     // API 不可用时 tag 来自 Atom，因此下载地址也必须按该 tag 确定性构造，
     // 不能继续使用 latest 地址，否则会把别的 release 内容拿来匹配当前摘要。
     let (asset_url, mut digest) =
-        release_asset_metadata(api_release.as_ref(), &tag_name, &expected_name)?;
+        release_asset_metadata(api_release.as_ref(), &tag_name, &expected_name, core_asar)?;
 
     // 4b. API 限流/不可用导致取不到可信摘要时，改从 expanded_assets HTML
     // （github.com，非 api.github.com，不受 403 限流）解析作者填写的 sha256，
@@ -384,16 +384,17 @@ async fn fetch_latest_non_preview(app_handle: &crate::AppHandle) -> Result<Lates
     let tag = latest_supported_non_preview_tag(&releases).ok_or_else(|| {
         "DSH_PREVIEW_RELEASE: no supported non-preview release available, not an update".to_string()
     })?;
-    fetch_dsh_pkg_asset(app_handle, tag).await
+    fetch_dsh_pkg_asset(app_handle, tag, None).await
 }
 
 fn release_asset_metadata(
     release: Option<&serde_json::Value>,
     tag: &str,
     expected_name: &str,
+    core_asar: bool,
 ) -> Result<(String, Option<String>), String> {
     let Some(release) = release else {
-        return Ok((config::get_dsh_download_url_for_tag(tag)?, None));
+        return Ok((config::get_dsh_download_url_for_tag(tag, core_asar)?, None));
     };
     let asset = release
         .get("assets")
@@ -424,21 +425,19 @@ fn release_asset_metadata(
 ///
 /// API 失败时资产 URL 按 tag 确定性构造，摘要从同一个 tag 的页面读取，避免
 /// latest 地址与固定 tag 的摘要发生错配。
-pub async fn fetch_dsh_pkg_asset<R: tauri::Runtime>(
+pub(crate) async fn fetch_dsh_pkg_asset<R: tauri::Runtime>(
     app_handle: &crate::AppHandle<R>,
     tag: &str,
+    core_asar: Option<bool>,
 ) -> Result<LatestDshPkg, String> {
     if !supported_release_tag(tag) {
         return Err(format!(
-            "CORE_APP_UNSUPPORTED: release {tag} is outside the supported 0.2.2 core series (minimum 0.2.2-rc.1)"
+            "CORE_APP_UNSUPPORTED: release {tag} is outside the supported 0.2 core series (minimum 0.2.2-rc.1)"
         ));
     }
     let client = github_client(app_handle)?;
-    let expected_name = config::get_dsh_download_url()?
-        .rsplit('/')
-        .next()
-        .ok_or_else(|| "Missing DSH asset filename".to_string())?
-        .to_string();
+    let core_asar = core_asar.unwrap_or_else(|| config::get_store_dat_setting(app_handle).core_asar);
+    let expected_name = config::dsh_pkg_asset_name(core_asar)?;
 
     // 1. 优先 API 拉该 tag 的 release（含资产 + 可信摘要）；API 失败/限流或响应
     //    不可解析时不整体失败：资产 URL 回退到平台确定性推导（latest 地址的
@@ -463,7 +462,8 @@ pub async fn fetch_dsh_pkg_asset<R: tauri::Runtime>(
         }
     };
 
-    let (asset_url, mut digest) = release_asset_metadata(json.as_ref(), tag, &expected_name)?;
+    let (asset_url, mut digest) =
+        release_asset_metadata(json.as_ref(), tag, &expected_name, core_asar)?;
 
     // 2. 摘要兜底：expanded_assets HTML（github.com，非 api.github.com）
     if digest.is_none() {
@@ -849,7 +849,7 @@ mod tests {
     fn atom_rejects_out_of_series_releases() {
         let feed = concat!(
             "<feed>",
-            r#"<entry><link href="/x/releases/tag/dsh-0.2.3-123"/></entry>"#,
+            r#"<entry><link href="/x/releases/tag/dsh-0.3.0-123"/></entry>"#,
             r#"<entry><link href="/x/releases/tag/dsh-0.2.2-rc.0-123"/></entry>"#,
             r#"<entry><link href="/x/releases/tag/dsh-0.2.1-123"/></entry>"#,
             r#"<entry><link href="/x/releases/tag/dsh-0.2.2-rc.1-41838008646"/></entry>"#,
@@ -872,6 +872,7 @@ mod tests {
                 Some(&release),
                 "dsh-0.2.2-rc.1-123",
                 "deepseek-harness-pkg-windows.asar.zip",
+                true,
             )
             .unwrap_err();
             assert!(error.starts_with("DSH_RELEASE_ASSET_MISSING:"), "{error}");
@@ -879,12 +880,15 @@ mod tests {
     }
 
     #[test]
-    fn supported_release_tags_stay_within_022_from_rc1() {
+    fn supported_release_tags_stay_within_the_02_series_from_rc1() {
         for tag in [
             "dsh-0.2.2-rc.1-123",
             "dsh-0.2.2-rc.10-123",
             "dsh-0.2.2-123",
             "src-0.2.2+build.1",
+            "dsh-0.2.3-rc.1-123",
+            "dsh-0.2.3-123",
+            "dsh-0.2.3-alpha.2-45029022450",
         ] {
             assert!(supported_release_tag(tag), "{tag}");
         }
@@ -892,7 +896,6 @@ mod tests {
             "dsh-0.2.1-123",
             "dsh-0.2.2-alpha.1-123",
             "dsh-0.2.2-rc.0-123",
-            "dsh-0.2.3-123",
             "dsh-0.3.0-123",
             "dsh-1.0.0-123",
             "invalid",
@@ -909,10 +912,10 @@ mod tests {
         for tag in [
             "dsh-0.2.1-123",
             "dsh-0.2.2-rc.0-123",
-            "dsh-0.2.3-123",
+            "dsh-0.3.0-123",
             "invalid",
         ] {
-            let error = fetch_dsh_pkg_asset(app.handle(), tag).await.unwrap_err();
+            let error = fetch_dsh_pkg_asset(app.handle(), tag, None).await.unwrap_err();
             assert!(error.starts_with("CORE_APP_UNSUPPORTED:"), "{error}");
         }
     }
@@ -929,9 +932,8 @@ mod tests {
     #[test]
     fn atom_fallback_download_url_is_pinned_to_resolved_tag() {
         let tag = "dsh-0.2.2-rc.1-41838008646";
-        let expected_name = config::get_dsh_download_url().unwrap();
-        let expected_name = expected_name.rsplit('/').next().unwrap();
-        let (url, digest) = release_asset_metadata(None, tag, expected_name).unwrap();
+        let expected_name = config::dsh_pkg_asset_name(true).unwrap();
+        let (url, digest) = release_asset_metadata(None, tag, &expected_name, true).unwrap();
         assert_eq!(digest, None);
         assert!(url.contains(&format!("/releases/download/{tag}/")));
         assert!(!url.contains("/releases/latest/download/"));
@@ -1014,10 +1016,35 @@ mod tests {
             {"name": "deepseek-harness-pkg-windows.asar.zip", "browser_download_url": "https://example.invalid/x64", "digest": "sha256:wrong-platform"},
             {"name": "deepseek-harness-pkg-windows-arm64.asar.zip", "browser_download_url": "https://github.com/dsh-tauri/deepseek-harness-pkg/releases/download/dsh-0.2.2-rc.1-41838008646/deepseek-harness-pkg-windows-arm64.asar.zip", "digest": "sha256:25cc1ab0a88818f30034e9d806d95bd743445eb9ce0e8ac62806ab6b51e6c9da"}
         ]});
-        assert_eq!(release_asset_metadata(Some(&release), "dsh-0.2.2-rc.1-41838008646", "deepseek-harness-pkg-windows-arm64.asar.zip").unwrap(), (
+        assert_eq!(release_asset_metadata(Some(&release), "dsh-0.2.2-rc.1-41838008646", "deepseek-harness-pkg-windows-arm64.asar.zip", true).unwrap(), (
             "https://github.com/dsh-tauri/deepseek-harness-pkg/releases/download/dsh-0.2.2-rc.1-41838008646/deepseek-harness-pkg-windows-arm64.asar.zip".to_string(),
             Some("sha256:25cc1ab0a88818f30034e9d806d95bd743445eb9ce0e8ac62806ab6b51e6c9da".to_string())
         ));
+    }
+
+    #[test]
+    fn release_metadata_follows_the_configured_core_format() {
+        let release = serde_json::json!({"assets": [
+            {"name": "deepseek-harness-pkg-windows.asar.zip", "browser_download_url": "https://example.invalid/asar", "digest": "sha256:asar"},
+            {"name": "deepseek-harness-pkg-windows.zip", "browser_download_url": "https://example.invalid/directory", "digest": "sha256:directory"}
+        ]});
+        let tag = "dsh-0.2.2-rc.1-41838008646";
+        assert_eq!(
+            release_asset_metadata(Some(&release), tag, "deepseek-harness-pkg-windows.asar.zip", true).unwrap(),
+            ("https://example.invalid/asar".to_string(), Some("sha256:asar".to_string()))
+        );
+        assert_eq!(
+            release_asset_metadata(Some(&release), tag, "deepseek-harness-pkg-windows.zip", false).unwrap(),
+            (
+                "https://example.invalid/directory".to_string(),
+                Some("sha256:directory".to_string())
+            )
+        );
+        assert!(
+            release_asset_metadata(Some(&release), tag, "deepseek-harness-pkg-windows-arm64.zip", false)
+                .unwrap_err()
+                .starts_with("DSH_RELEASE_ASSET_MISSING:")
+        );
     }
 
     #[test]
@@ -1063,24 +1090,28 @@ mod tests {
     #[test]
     fn release_page_parser_filters_series_preserves_labels_and_deduplicates_links() {
         let html = concat!(
-            r#"<a href="/x/releases/tag/dsh-0.2.3-1">Release</a>"#,
+            r#"<a href="/x/releases/tag/dsh-0.3.0-1">Release</a>"#,
+            r#"<a href="/x/releases/tag/dsh-0.2.3-alpha.2-1">Pre-release</a>"#,
             r#"<a href="/x/releases/tag/dsh-0.2.2-rc.0-1">Release</a>"#,
             r#"<a href="/x/releases/tag/dsh-0.2.2-rc.2-1">Pre-release</a>"#,
             r#"<a href="/x/releases/tag/dsh-0.2.2-rc.2-1">same release</a>"#,
             r#"<a href="/x/releases/tag/dsh-0.2.2-rc.1-2">Release</a>"#,
         );
         let releases = parse_release_list_from_html(html);
-        assert_eq!(releases.len(), 2);
-        assert_eq!(releases[0].tag, "dsh-0.2.2-rc.2-1");
+        assert_eq!(releases.len(), 3);
+        assert_eq!(releases[0].tag, "dsh-0.2.3-alpha.2-1");
         assert!(releases[0].prerelease);
-        assert_eq!(releases[1].tag, "dsh-0.2.2-rc.1-2");
-        assert!(!releases[1].prerelease);
+        assert_eq!(releases[1].tag, "dsh-0.2.2-rc.2-1");
+        assert!(releases[1].prerelease);
+        assert_eq!(releases[2].tag, "dsh-0.2.2-rc.1-2");
+        assert!(!releases[2].prerelease);
     }
 
     #[test]
     fn non_preview_selection_skips_unsupported_tags_and_preview_labels() {
         let releases = [
-            ("dsh-0.2.3-123", false),
+            ("dsh-0.3.0-123", false),
+            ("dsh-0.2.3-alpha.2-45029022450", false),
             ("dsh-0.2.2-rc.0-123", false),
             ("dsh-0.2.2-alpha.3-123", false),
             ("dsh-0.2.2-rc.2-123", true),
@@ -1094,8 +1125,11 @@ mod tests {
             latest_supported_non_preview_tag(&releases),
             Some("dsh-0.2.2-rc.1-41838008646")
         );
-        assert_eq!(latest_supported_non_preview_tag(&releases[..4]), None);
+        assert_eq!(latest_supported_non_preview_tag(&releases[..5]), None);
         assert_eq!(latest_supported_non_preview_tag(&[]), None);
+        // issue #1611：0.2.3 候选版进核心列表，但不参与更新推送
+        assert!(supported_release_tag("dsh-0.2.3-alpha.2-45029022450"));
+        assert_eq!(latest_supported_non_preview_tag(&releases[1..2]), None);
     }
 
     #[test]

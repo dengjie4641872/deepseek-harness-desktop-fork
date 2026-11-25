@@ -13,14 +13,18 @@ const mocks = vi.hoisted(() => ({
   harnessState: { serviceRunning: true, busyAction: null } as Record<string, unknown>,
   harnessUpdaterState: { updateInfo: null } as Record<string, unknown>,
   proxyTestResult: { ok: true, reason: null, status: 200, latency_ms: 12 } as Record<string, unknown>,
+  changeLanguage: vi.fn(async () => {}),
+  openBrowser: vi.fn(),
+  reloadWebview: vi.fn(),
 }))
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: mocks.invoke }))
 vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn(async () => () => {}) }))
 vi.mock('@/utils/toast', () => ({ toast: mocks.toast }))
 vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'zh-CN', changeLanguage: vi.fn() } }),
+  useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'zh-CN' } }),
 }))
+vi.mock('@/i18n', () => ({ changeLanguage: mocks.changeLanguage }))
 vi.mock('@/hooks/use-listen', () => ({ useListen: () => {} }))
 vi.mock('@/ui/config/components/close-action', () => ({ ConfigCloseAction: () => null }))
 vi.mock('@/ui/config/components/auto-update', () => ({ ConfigAutoUpdate: () => null }))
@@ -44,7 +48,7 @@ vi.mock('@/store/modules/setting', () => ({
   setting: { $state: mocks.settingState, update: mocks.update },
 }))
 vi.mock('@/store/modules/harness', () => ({
-  harness: { $state: mocks.harnessState, restart: vi.fn(), shutdown: vi.fn(), openBrowser: vi.fn() },
+  harness: { $state: mocks.harnessState, restart: vi.fn(), shutdown: vi.fn(), openBrowser: mocks.openBrowser, reloadWebview: mocks.reloadWebview },
 }))
 vi.mock('@/store/modules/harness-updater', () => ({
   harnessUpdater: { $state: mocks.harnessUpdaterState, showToast: vi.fn(), handleUpdate: vi.fn() },
@@ -52,7 +56,7 @@ vi.mock('@/store/modules/harness-updater', () => ({
 vi.mock('@/store', () => ({
   store: {
     setting: { $state: mocks.settingState, update: mocks.update },
-    harness: { $state: mocks.harnessState, restart: vi.fn(), shutdown: vi.fn(), openBrowser: vi.fn() },
+    harness: { $state: mocks.harnessState, restart: vi.fn(), shutdown: vi.fn(), openBrowser: mocks.openBrowser, reloadWebview: mocks.reloadWebview },
     harnessUpdater: { $state: mocks.harnessUpdaterState, showToast: vi.fn(), handleUpdate: vi.fn() },
   },
 }))
@@ -178,6 +182,35 @@ describe('配置面板代理地址保存', () => {
     await waitFor(() => expect(proxyInput().value).toBe(SAVED))
   })
 })
+describe('配置面板 SOCKS 代理提示', () => {
+  it('已保存 SOCKS 代理时提示核心侧直连', async () => {
+    renderDebug()
+
+    await waitFor(() => expect(proxyInput().value).toBe(SAVED))
+    expect(screen.getByTestId('dsh-proxy-socks-warning').textContent).toContain('network.socks_warning')
+  })
+
+  it('http 代理不显示该提示', async () => {
+    mocks.settingState.proxy_url = EDITED
+    renderDebug()
+
+    await waitFor(() => expect(proxyInput().value).toBe(EDITED))
+    expect(screen.queryByTestId('dsh-proxy-socks-warning')).toBeNull()
+  })
+
+  it('输入框里改成 SOCKS 时立即提示', async () => {
+    renderDebug()
+
+    await waitFor(() => expect(proxyInput().value).toBe(SAVED))
+
+    fireEvent.change(proxyInput(), { target: { value: 'http://127.0.0.1:7897' } })
+    expect(screen.queryByTestId('dsh-proxy-socks-warning')).toBeNull()
+
+    fireEvent.change(proxyInput(), { target: { value: 'socks5://127.0.0.1:1080' } })
+    expect(screen.getByTestId('dsh-proxy-socks-warning')).toBeTruthy()
+  })
+})
+
 describe('配置面板代理连通性测试', () => {
   it('测试按钮在保存值上直接发起测试并提示成功', async () => {
     renderDebug()
@@ -187,8 +220,45 @@ describe('配置面板代理连通性测试', () => {
     fireEvent.click(screen.getByTestId('dsh-proxy-test'))
 
     await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith('test_proxy'))
-    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('network.test_ok', { variant: 'success' }))
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('network.test_ok', { variant: 'success', description: 'network.test_scope' }))
     expect(mocks.update).not.toHaveBeenCalled()
+  })
+
+  it('代理不是 SOCKS 时不附带只覆盖桌面端通路的说明', async () => {
+    mocks.settingState.proxy_url = EDITED
+    renderDebug()
+
+    await waitFor(() => expect(proxyInput().value).toBe(EDITED))
+
+    fireEvent.click(screen.getByTestId('dsh-proxy-test'))
+
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('network.test_ok', { variant: 'success' }))
+  })
+
+  it('测试结果说明跟着本次被测的地址，不跟当前输入走', async () => {
+    let release!: () => void
+    const pending = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const fallback = mocks.invoke.getMockImplementation()!
+    mocks.invoke.mockImplementation((command: string) =>
+      command === 'test_proxy'
+        ? pending.then(() => ({ ...mocks.proxyTestResult }))
+        : fallback(command),
+    )
+    renderDebug()
+
+    await waitFor(() => expect(proxyInput().value).toBe(SAVED))
+
+    fireEvent.click(screen.getByTestId('dsh-proxy-test'))
+    fireEvent.change(proxyInput(), { target: { value: EDITED } })
+
+    await act(async () => {
+      release()
+      await Promise.resolve()
+    })
+
+    await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith('network.test_ok', { variant: 'success', description: 'network.test_scope' }))
   })
 
   it('输入框有未保存修改时先保存再测试', async () => {
@@ -240,5 +310,43 @@ describe('配置面板代理连通性测试', () => {
     fireEvent.change(proxyInput(), { target: { value: '   ' } })
 
     expect((screen.getByTestId('dsh-proxy-test') as HTMLButtonElement).disabled).toBe(true)
+  })
+})
+
+describe('配置面板的运行控制按钮', () => {
+  it('刷新页面按钮只刷新文档，不触发服务重启或关闭', async () => {
+    renderDebug()
+
+    const reload = await screen.findByRole('button', { name: 'app.reload_page' })
+    fireEvent.click(reload)
+
+    expect(mocks.reloadWebview).toHaveBeenCalledOnce()
+    expect(mocks.harnessState.busyAction).toBeNull()
+    expect(mocks.invoke).not.toHaveBeenCalledWith('restart_harness', expect.anything())
+    expect(mocks.invoke).not.toHaveBeenCalledWith('shutdown_harness', expect.anything())
+  })
+
+  it('刷新页面按钮排在「在浏览器中打开」右侧', async () => {
+    renderDebug()
+
+    const open = await screen.findByRole('button', { name: 'app.open_browser' })
+    const reload = await screen.findByRole('button', { name: 'app.reload_page' })
+    expect(open.compareDocumentPosition(reload) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(open.parentElement).toBe(reload.parentElement)
+  })
+
+  it('刷新按钮常驻常规图标，不随文档加载态换形', async () => {
+    renderDebug()
+
+    const reload = await screen.findByRole('button', { name: 'app.reload_page' })
+    expect(reload.querySelector('svg')).not.toBeNull()
+  })
+
+  it('服务未运行时刷新按钮禁用，避免对着已停的核心刷新页面', async () => {
+    mocks.harnessState.serviceRunning = false
+    renderDebug()
+
+    const reload = await screen.findByRole('button', { name: 'app.reload_page' })
+    expect((reload as HTMLButtonElement).disabled).toBe(true)
   })
 })

@@ -18,6 +18,8 @@ export const queryKeys = {
   launchOnLogin: ['launch_on_login'] as const,
   /** Harness 核心列表（local / app-<tag>） */
   cores: ['cores'] as const,
+  /** 核心引擎是否以 asar 归档分发（设置 → 核心 → 高级选项） */
+  coreAsar: ['core_asar'] as const,
   /** 已安装 dsh 插件列表（面板 / 配置对话框角标 / 导航栏共用） */
   plugins: ['plugins'] as const,
   /** 本地插件热重载开关与监听状态（插件面板） */
@@ -35,6 +37,12 @@ export const queryKeys = {
   dataDir: ['data_dir'] as const,
   /** 数据目录下的一级子项体积（issue #871） */
   dataDirEntries: ['data_dir_entries'] as const,
+  /** 依赖（核心运行时）安装根（issue #1285） */
+  dependenciesRoot: ['dependencies_root'] as const,
   remoteMachines: ['remote_machines'] as const,
   remoteEvents: ['remote_events'] as const,
+  remoteCoreVersions: ['remote_core_versions'] as const,
+  remoteCoreProfiles: (machineId: string) => ['remote_core_profiles', machineId] as const,
+  remoteCoreInstance: (machineId: string) => ['remote_core_instance', machineId] as const,
+  remoteCoreTarget: (machineId: string) => ['remote_core_target', machineId] as const,
 } as const

@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import type { NavbarProps } from '@/layout/navbar/navbar'
+import { invoke } from '@tauri-apps/api/core'
 import { act, cleanup, render } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { Shell } from './shell'
@@ -11,7 +12,7 @@ const mocks = vi.hoisted(() => ({
   dshStyle: { frame: { background: 'rgb(10, 20, 30)' }, sidebar: { background: 'rgb(40, 50, 60)' } },
   setDshStyle: vi.fn(),
   setting: { zoom: vi.fn().mockResolvedValue(undefined) },
-  harness: { markHostedReady: vi.fn(), status: 'ready', serviceHealthy: true, serviceRunning: true, webviewKey: 0, webviewLoaded: false, webviewAlive: false, webviewError: false, webviewSrc: 'http://127.0.0.1:3081', startupPhase: 'process-boot', busyAction: null },
+  harness: { markHostedReady: vi.fn(), reloadWebview: vi.fn(), status: 'ready', serviceHealthy: true, serviceRunning: true, webviewKey: 0, webviewLoaded: false, webviewAlive: false, webviewError: false, webviewSrc: 'http://127.0.0.1:3081', startupPhase: 'process-boot', busyAction: null },
   recovery: { recovery: { required: false } },
   emit: vi.fn().mockResolvedValue(undefined),
   getAllWindows: vi.fn(),
@@ -20,15 +21,7 @@ const mocks = vi.hoisted(() => ({
   clicked: null as null | ((event: { data?: { tag?: string, sessionId?: string, windowLabel?: string, sourceOrigin?: string, deliveryKey?: string } }) => Promise<void>),
   window: {
     label: 'window-2',
-    isMinimized: vi.fn().mockResolvedValue(false),
-    isVisible: vi.fn().mockResolvedValue(true),
-    isFocused: vi.fn().mockResolvedValue(true),
-    unminimize: vi.fn().mockResolvedValue(undefined),
-    show: vi.fn().mockResolvedValue(undefined),
-    setFocus: vi.fn().mockResolvedValue(undefined),
-    setAlwaysOnTop: vi.fn().mockResolvedValue(undefined),
-    onFocusChanged: vi.fn().mockResolvedValue(vi.fn()),
-    onResized: vi.fn().mockResolvedValue(vi.fn()),
+    close: vi.fn().mockResolvedValue(undefined),
   },
 }))
 
@@ -127,9 +120,7 @@ beforeEach(() => {
   mocks.listeners.clear()
   mocks.emit.mockResolvedValue(undefined)
   mocks.getAllWindows.mockResolvedValue([{ label: 'window-3' }, mocks.window])
-  mocks.window.isMinimized.mockResolvedValue(false)
-  mocks.window.isVisible.mockResolvedValue(true)
-  mocks.window.isFocused.mockResolvedValue(true)
+  vi.mocked(invoke).mockResolvedValue(undefined)
 })
 
 afterEach(() => {
@@ -188,6 +179,37 @@ it.each([
   expect(mocks.setting.zoom).not.toHaveBeenCalled()
 })
 
+it('reloads the page on F5 and swallows the default reload', () => {
+  render(<Shell />)
+  const event = new KeyboardEvent('keydown', { key: 'F5', cancelable: true })
+  window.dispatchEvent(event)
+  expect(mocks.harness.reloadWebview).toHaveBeenCalledOnce()
+  expect(event.defaultPrevented).toBe(true)
+})
+
+it.each<[string, KeyboardEventInit]>([
+  ['Ctrl+F5', { key: 'F5', ctrlKey: true }],
+  ['Meta+F5', { key: 'F5', metaKey: true }],
+  ['Alt+F5', { key: 'F5', altKey: true }],
+  ['Shift+F5', { key: 'F5', shiftKey: true }],
+  ['a held F5', { key: 'F5', repeat: true }],
+  ['another function key', { key: 'F6' }],
+])('leaves %s to the platform instead of reloading the page', (_case, init) => {
+  render(<Shell />)
+  const event = new KeyboardEvent('keydown', { cancelable: true, ...init })
+  window.dispatchEvent(event)
+  expect(mocks.harness.reloadWebview).not.toHaveBeenCalled()
+  expect(event.defaultPrevented).toBe(false)
+})
+
+it('leaves an F5 already consumed by the page to the page', () => {
+  render(<Shell />)
+  const event = new KeyboardEvent('keydown', { key: 'F5', cancelable: true })
+  event.preventDefault()
+  window.dispatchEvent(event)
+  expect(mocks.harness.reloadWebview).not.toHaveBeenCalled()
+})
+
 it('returns to local content before opening remote settings after plugin readiness', () => {
   render(<Shell />)
   act(() => navbar().onRemoteChange('https://remote.test', null))
@@ -237,7 +259,7 @@ it('coalesces duplicate notification actions without losing the response text', 
   expect(mocks.emit.mock.calls.filter(([event]) => event === 'dsh://notification-clicked')).toEqual([
     ['dsh://notification-clicked', { tag: 'session-tag', sourceOrigin: 'http://127.0.0.1:3081', action: 'reply', inputValue: 'answer' }],
   ])
-  expect(mocks.window.show).not.toHaveBeenCalled()
+  expect(invoke).not.toHaveBeenCalled()
 })
 
 it('keeps actions with a reused tag and different interaction identities separate', async () => {
@@ -255,8 +277,7 @@ it('keeps actions with a reused tag and different interaction identities separat
   ])
 })
 
-it('activates a minimized window before delivering a native notification click', async () => {
-  mocks.window.isMinimized.mockResolvedValue(true)
+it('asks the shell to raise the window before delivering a native notification click', async () => {
   render(<Shell />)
   await act(async () => {
     await mocks.clicked!({ data: { tag: 'session-tag', sessionId: 'session-1', windowLabel: 'window-2', sourceOrigin: 'http://127.0.0.1:3081' } })
@@ -264,23 +285,21 @@ it('activates a minimized window before delivering a native notification click',
     mocks.listeners.get('dsh://notification-ready')!({ payload: { sourceOrigin: 'http://127.0.0.1:3081' } })
     mocks.listeners.get('dsh://notification-ready')!({ payload: { sourceOrigin: 'http://127.0.0.1:3081' } })
   })
-  expect(mocks.window.unminimize).toHaveBeenCalledOnce()
-  expect(mocks.window.show).toHaveBeenCalledOnce()
-  expect(mocks.window.setFocus).toHaveBeenCalledOnce()
+  expect(invoke).toHaveBeenCalledTimes(1)
+  expect(invoke).toHaveBeenCalledWith('activate_window')
   expect(mocks.emit.mock.calls.filter(([event]) => event === 'dsh://notification-clicked')).toEqual([
     ['dsh://notification-clicked', { tag: 'session-tag', sessionId: 'session-1', sourceOrigin: 'http://127.0.0.1:3081' }],
   ])
 })
 
-it('re-raises a window whose first focus was refused by the foreground lock', async () => {
-  mocks.window.isFocused.mockResolvedValueOnce(false)
+it('delivers the click even when the shell cannot raise the window', async () => {
+  vi.mocked(invoke).mockRejectedValueOnce('ACTIVATE_WINDOW_FAILED')
   render(<Shell />)
   await act(async () => {
     await mocks.clicked!({ data: { tag: 'session-tag', sessionId: 'session-1', windowLabel: 'window-2', sourceOrigin: 'http://127.0.0.1:3081' } })
     mocks.listeners.get('dsh://notification-ready')!({ payload: { sourceOrigin: 'http://127.0.0.1:3081' } })
   })
-  expect(mocks.window.setAlwaysOnTop.mock.calls).toEqual([[true], [false]])
-  expect(mocks.window.setFocus).toHaveBeenCalledTimes(2)
+  expect(mocks.emit).toHaveBeenCalledWith('dsh://notification-clicked', { tag: 'session-tag', sessionId: 'session-1', sourceOrigin: 'http://127.0.0.1:3081' })
 })
 
 it('ignores native notification clicks and actions owned by another live window', async () => {
@@ -290,8 +309,7 @@ it('ignores native notification clicks and actions owned by another live window'
     await mocks.action!({ actionId: 'approve', extra: { tag: 'session-tag', windowLabel: 'window-3', sourceOrigin: 'http://127.0.0.1:3081' } })
     vi.advanceTimersByTime(250)
   })
-  expect(mocks.window.show).not.toHaveBeenCalled()
-  expect(mocks.window.setFocus).not.toHaveBeenCalled()
+  expect(invoke).not.toHaveBeenCalled()
   expect(mocks.emit).not.toHaveBeenCalledWith('dsh://notification-clicked', expect.anything())
 })
 
@@ -302,15 +320,15 @@ it.each(['window-closed', undefined])('elects one live shell for notification ow
     await mocks.clicked!({ data: { tag: 'historical', sessionId: 'session-old', windowLabel, sourceOrigin: 'http://127.0.0.1:3081' } })
     mocks.listeners.get('dsh://notification-ready')!({ payload: { sourceOrigin: 'http://127.0.0.1:3081' } })
   })
-  expect(mocks.window.show).toHaveBeenCalledOnce()
+  expect(invoke).toHaveBeenCalledOnce()
   expect(mocks.emit).toHaveBeenCalledWith('dsh://notification-clicked', { tag: 'historical', sessionId: 'session-old', sourceOrigin: 'http://127.0.0.1:3081' })
-  mocks.window.show.mockClear()
+  vi.mocked(invoke).mockClear()
   mocks.emit.mockClear()
   mocks.getAllWindows.mockResolvedValue([mocks.window, { label: 'window-1' }, { label: 'popup' }])
   await act(async () => {
     await mocks.clicked!({ data: { sessionId: 'session-old', windowLabel, sourceOrigin: 'http://127.0.0.1:3081' } })
   })
-  expect(mocks.window.show).not.toHaveBeenCalled()
+  expect(invoke).not.toHaveBeenCalled()
   expect(mocks.emit).not.toHaveBeenCalled()
 })
 
@@ -326,7 +344,7 @@ it.each(['click', 'action'])('waits for a live notification owner with unknown s
     await vi.advanceTimersByTimeAsync(250)
     mocks.listeners.get('dsh://notification-ready')!({ payload: { sourceOrigin: metadata.sourceOrigin } })
   })
-  expect(mocks.window.show).not.toHaveBeenCalled()
+  expect(invoke).not.toHaveBeenCalled()
   expect(mocks.emit).not.toHaveBeenCalledWith('dsh://notification-clicked', expect.anything())
   otherShell.unmount()
   mocks.window.label = 'window-3'
@@ -352,7 +370,7 @@ it.each(['click', 'action'])('waits for a live notification owner with unknown s
     ? { tag: 'owner-tag', sessionId: 'owner-session', sourceOrigin: metadata.sourceOrigin }
     : { tag: 'owner-tag', sessionId: 'owner-session', deliveryKey: 'owner-interaction', action: 'approve', inputValue: undefined, sourceOrigin: metadata.sourceOrigin }
   expect(mocks.emit.mock.calls.filter(([event]) => event === 'dsh://notification-clicked')).toEqual([['dsh://notification-clicked', payload]])
-  expect(mocks.window.show).toHaveBeenCalledTimes(kind === 'click' ? 1 : 0)
+  expect(invoke).toHaveBeenCalledTimes(kind === 'click' ? 1 : 0)
 })
 
 it.each(['http://127.0.0.1:4000', undefined])('rejects a notification from incompatible or unknown source %s even for its owner', async (sourceOrigin) => {
@@ -363,7 +381,7 @@ it.each(['http://127.0.0.1:4000', undefined])('rejects a notification from incom
     vi.advanceTimersByTime(250)
     mocks.listeners.get('dsh://notification-ready')!({ payload: { sourceOrigin: 'http://127.0.0.1:3081' } })
   })
-  expect(mocks.window.show).not.toHaveBeenCalled()
+  expect(invoke).not.toHaveBeenCalled()
   expect(mocks.emit).not.toHaveBeenCalledWith('dsh://notification-clicked', expect.anything())
 })
 
@@ -377,7 +395,7 @@ it('takes over only matching origins when other profile and remote shells sort f
     await mocks.clicked!({ data: { sessionId: 'same-profile', windowLabel: 'window-3', sourceOrigin: 'http://127.0.0.1:3081' } })
     mocks.listeners.get('dsh://notification-ready')!({ payload: { sourceOrigin: 'http://127.0.0.1:3081' } })
   })
-  expect(mocks.window.show).toHaveBeenCalledOnce()
+  expect(invoke).toHaveBeenCalledOnce()
   expect(mocks.emit).toHaveBeenCalledWith('dsh://notification-clicked', { tag: undefined, sessionId: 'same-profile', sourceOrigin: 'http://127.0.0.1:3081' })
 })
 
@@ -416,7 +434,7 @@ it.each([
       await mocks.action!({ actionId: 'approve', extra: metadata })
     await vi.advanceTimersByTimeAsync(250)
   })
-  expect(mocks.window.show).not.toHaveBeenCalled()
+  expect(invoke).not.toHaveBeenCalled()
   expect(mocks.emit).not.toHaveBeenCalledWith('dsh://notification-clicked', expect.anything())
   await act(async () => {
     mocks.harness.webviewSrc = sourceOrigin
@@ -432,11 +450,11 @@ it.each([
     expect(deliveries).toEqual([['dsh://notification-clicked', kind === 'click'
       ? { tag: 'cold-tag', sessionId: 'cold-session', sourceOrigin }
       : { tag: 'cold-tag', sessionId: 'cold-session', deliveryKey: 'cold-interaction', action: 'approve', inputValue: undefined, sourceOrigin }]])
-    expect(mocks.window.show).toHaveBeenCalledTimes(kind === 'click' ? 1 : 0)
+    expect(invoke).toHaveBeenCalledTimes(kind === 'click' ? 1 : 0)
   }
   else {
     expect(deliveries).toEqual([])
-    expect(mocks.window.show).not.toHaveBeenCalled()
+    expect(invoke).not.toHaveBeenCalled()
   }
 })
 

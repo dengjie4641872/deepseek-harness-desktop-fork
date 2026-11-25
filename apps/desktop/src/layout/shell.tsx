@@ -1,6 +1,6 @@
 import type { DshShortcutRow, DshViewCommand } from '@/hooks/use-dsh-shortcuts'
 import { useOverlay } from '@overlastic/react'
-import { deepEqual, useMount, useWatch } from '@reause/core'
+import { deepEqual, useEventListener, useMount, useWatch } from '@reause/core'
 import { invoke } from '@tauri-apps/api/core'
 import { emitTo } from '@tauri-apps/api/event'
 import { getCurrentWindow } from '@tauri-apps/api/window'
@@ -35,7 +35,7 @@ const FULL_SIDEBAR_REVEAL_MS = 15_000
 /** 壳层窗口组合：导航栏 + 启动/预装/恢复/Harness 内容分支。 */
 export function Shell() {
   // 1. 数据查询 (Queries)
-  const { status, serviceHealthy, webviewSrc, restartPending } = useStore(store.harness)
+  const { status, serviceHealthy, webviewSrc, restartPending, processGeneration } = useStore(store.harness)
   const { recovery } = useStore(store.recovery)
   const [dshStyle, setDshStyle] = useDshStyle()
   const [{ rows: shortcutRows }, setDshShortcuts] = useDshShortcuts()
@@ -74,28 +74,50 @@ export function Shell() {
         void store.setting.zoom(payload.action).catch(error => console.error('[Shell] zoom shortcut failed:', error))
     }
   })
+  // F5 与「刷新页面」按钮同一条路径：只重载承载文档的页面，不重启核心。
+  // 带修饰键的 F5 是平台强制重载，页内已消费的 F5 归页面，壳层都不抢。
+  useEventListener('keydown', (event: KeyboardEvent) => {
+    if (event.key !== 'F5' || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey || event.repeat || event.defaultPrevented)
+      return
+    event.preventDefault()
+    store.harness.reloadWebview()
+  })
 
   // keep:effect 主窗口文档即 DSH：本机服务就绪后把当前 webview 导航到 DSH 页面。
   // `serviceHealthy` 在启动收尾阶段会反复翻转，重复导航会互相打断（ERR_ABORTED），
-  // 用 ref 记住已发起的地址，只在目标真正变化时再导航。
-  const hostedNavigationRef = useRef<string | null>(null)
+  // 因此只在「已轮到另一代内核」或目标真正变化时才导航。
+  const hostedNavigationRef = useRef<{ generation: number, url: string } | null>(null)
   useEffect(() => {
     if (!isHostedDocument() || remoteMode)
       return
     if (status !== 'ready' || !serviceHealthy || !webviewSrc)
       return
-    if (isHostedServiceDocument() && new URL(webviewSrc).origin === location.origin && !restartPending)
+    // 只按 origin 判等：同一核心每次启动都会重新生成时间戳，全等比较会把同一地址判成新地址，
+    // 反复导航互相打断（ERR_UNEXPECTED）。真换了核心时 origin 必然不同。
+    if (hostedNavigationRef.current !== null
+      && hostedNavigationRef.current.generation === processGeneration
+      && new URL(hostedNavigationRef.current.url).origin === new URL(webviewSrc).origin) {
       return
-    if (hostedNavigationRef.current === webviewSrc)
+    }
+    // 文档即 DSH 且自本文档挂载以来未换代：当前页面就是要导航的那个文档，
+    // 再导航只会自我打断（页面重载会重建 store，因此基线恒为 0）。
+    if (hostedNavigationRef.current === null && processGeneration === 0 && isHostedServiceDocument()
+      && new URL(webviewSrc).origin === location.origin && !restartPending) {
       return
-    hostedNavigationRef.current = webviewSrc
+    }
+    // 认证可能等上几十秒；等待期间内核可能已经换代，这时旧导航的拒绝与新一次的成败无关，
+    // 拿它去 fail 会把已经就绪的新页面推进错误态。
+    const navigation = { generation: processGeneration, url: webviewSrc }
+    hostedNavigationRef.current = navigation
     void invoke('host_harness_document', { url: webviewSrc })
       .catch((error) => {
+        if (hostedNavigationRef.current !== navigation || navigation.generation !== store.harness.processGeneration)
+          return
         hostedNavigationRef.current = null
         console.error('[Shell] host document failed:', error)
         store.harness.fail(String(error), undefined, undefined, undefined, store.harness.serviceRunning)
       })
-  }, [status, serviceHealthy, webviewSrc, remoteMode, restartPending])
+  }, [status, serviceHealthy, webviewSrc, remoteMode, restartPending, processGeneration])
 
   function syncViewMenu() {
     if (type() !== 'macos')

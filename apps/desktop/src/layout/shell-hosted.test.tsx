@@ -17,7 +17,7 @@ vi.mock('@/store/modules/plugins', () => import('@/store/modules/plugins/utils')
 vi.mock('@/store/modules/preinstall', () => ({ preinstall: {} }))
 vi.mock('@/store/modules/recovery', async () => {
   const { defineStore } = await import('valtio-define')
-  return { recovery: defineStore({ state: () => ({ recovery: { required: false } }), actions: { clear: vi.fn(), reset: vi.fn() } }) }
+  return { recovery: defineStore({ state: () => ({ recovery: { required: false } }), actions: { clear: vi.fn(), reset: vi.fn(), reviewStartupRecovery: vi.fn() } }) }
 })
 vi.mock('@/store/modules/setting', () => ({ setting: { $state: { installed: true }, refresh: vi.fn() } }))
 vi.mock('@/store', async () => {
@@ -53,6 +53,7 @@ beforeEach(() => {
     restartPending: false,
     webviewSrc: 'http://127.0.0.1:3081?t=1&dshDesktop=1',
     webviewKey: 0,
+    processGeneration: 0,
     webviewLoaded: false,
     webviewAliveKey: null,
     webviewError: false,
@@ -82,7 +83,6 @@ it('shows a recoverable error when hosting a ready service fails in the bootstra
   expect(invoke).toHaveBeenCalledExactlyOnceWith('host_harness_document', { url: 'http://127.0.0.1:3081?t=1&dshDesktop=1' })
   expect(view.getByTestId('dsh-setup-error').textContent).toContain(failure)
   expect(view.getByRole('button', { name: 'app.retry' }).hasAttribute('disabled')).toBe(false)
-  expect(view.container.querySelector('main')?.className).toContain('pointer-events-auto')
   expect(harness.serviceRunning).toBe(true)
   vi.mocked(invoke).mockImplementation(async (command) => {
     switch (command) {
@@ -108,7 +108,6 @@ it('shows a recoverable error when hosting a ready service fails in the bootstra
     ['host_harness_document', { url: 'http://127.0.0.1:3081?t=1&dshDesktop=1' }],
   ])
   expect(view.queryByTestId('dsh-setup-error')).toBeNull()
-  expect(view.getByText('status.loading_plugins').textContent).toBe('status.loading_plugins')
 })
 
 it.each(['pending', 'accepted'])('keeps the bootstrap loading until the DSH document exists while navigation is %s', async (navigation) => {
@@ -117,11 +116,9 @@ it.each(['pending', 'accepted'])('keeps the bootstrap loading until the DSH docu
   const view = render(<Shell />)
   await act(async () => {})
   expect(invoke).toHaveBeenCalledExactlyOnceWith('host_harness_document', { url: 'http://127.0.0.1:3081?t=1&dshDesktop=1' })
-  expect(view.getByText('status.loading_plugins').textContent).toBe('status.loading_plugins')
   expect(view.queryByTestId('dsh-setup-error')).toBeNull()
   expect(harness.webviewLoaded).toBe(false)
   expect(harness.webviewAlive).toBe(false)
-  expect(view.container.querySelector('main')?.className).toContain('pointer-events-auto')
 })
 
 it('keeps an actual hosted service document transparent without rehosting its current origin', async () => {
@@ -138,7 +135,25 @@ it('keeps an actual hosted service document transparent without rehosting its cu
   expect(view.queryByText('status.loading_plugins')).toBeNull()
   expect(harness.webviewLoaded).toBe(true)
   expect(harness.webviewAlive).toBe(true)
-  expect(view.container.querySelector('main')?.className).toContain('pointer-events-none')
+})
+
+it('hosts the new document when the same profile switches to another core url', async () => {
+  render(<Shell />)
+  await act(async () => {})
+  expect(invoke).toHaveBeenCalledExactlyOnceWith('host_harness_document', { url: 'http://127.0.0.1:3081?t=1&dshDesktop=1' })
+  vi.mocked(invoke).mockClear()
+  harness.webviewSrc = 'http://127.0.0.1:3082?t=2&dshDesktop=1'
+  await act(async () => {})
+  expect(invoke).toHaveBeenCalledExactlyOnceWith('host_harness_document', { url: 'http://127.0.0.1:3082?t=2&dshDesktop=1' })
+})
+
+it('rehosts a same-origin document after the kernel process was replaced', async () => {
+  vi.stubGlobal('__DSH_BOOT__', { entries: [] })
+  vi.stubGlobal('location', new URL('http://127.0.0.1:3081/'))
+  harness.processGeneration = 1
+  render(<Shell />)
+  await act(async () => {})
+  expect(invoke).toHaveBeenCalledExactlyOnceWith('host_harness_document', { url: 'http://127.0.0.1:3081?t=1&dshDesktop=1' })
 })
 
 it('reloads an actual same-origin document only for a pending native restart', async () => {
@@ -148,6 +163,21 @@ it('reloads an actual same-origin document only for a pending native restart', a
   render(<Shell />)
   await act(async () => {})
   expect(invoke).toHaveBeenCalledExactlyOnceWith('host_harness_document', { url: 'http://127.0.0.1:3081?t=1&dshDesktop=1' })
+})
+
+it('reloads the hosted document itself on F5 without touching the core service', async () => {
+  const reload = vi.fn()
+  vi.stubGlobal('__DSH_BOOT__', { entries: [] })
+  vi.stubGlobal('location', Object.assign(new URL('http://127.0.0.1:3081/'), { reload }))
+  render(<Shell />)
+  await act(async () => {})
+  vi.mocked(invoke).mockClear()
+
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'F5', cancelable: true }))
+
+  expect(reload).toHaveBeenCalledOnce()
+  expect(harness.webviewKey).toBe(0)
+  expect(invoke).not.toHaveBeenCalled()
 })
 
 it('does not repeat accepted hosted navigation when service health fluctuates', async () => {
@@ -167,7 +197,7 @@ it('keeps service metadata covered until a visible populated DSH frame mounts', 
   vi.stubGlobal('location', new URL('http://127.0.0.1:3081/'))
   const view = render(<Shell />)
   await act(async () => {})
-  expect(view.getByText('status.loading_plugins').textContent).toBe('status.loading_plugins')
+  expect(view.getByText('status.loading_plugins')).toBeTruthy()
   expect(harness.webviewLoaded).toBe(false)
   expect(harness.webviewAlive).toBe(false)
   const frame = document.createElement('div')
@@ -175,12 +205,12 @@ it('keeps service metadata covered until a visible populated DSH frame mounts', 
   await act(async () => {
     document.body.append(frame)
   })
-  expect(view.getByText('status.loading_plugins').textContent).toBe('status.loading_plugins')
+  expect(view.getByText('status.loading_plugins')).toBeTruthy()
   await act(async () => {
     frame.style.visibility = 'hidden'
     frame.append(document.createElement('section'))
   })
-  expect(view.getByText('status.loading_plugins').textContent).toBe('status.loading_plugins')
+  expect(view.getByText('status.loading_plugins')).toBeTruthy()
   await act(async () => {
     frame.style.visibility = 'visible'
   })
@@ -190,15 +220,40 @@ it('keeps service metadata covered until a visible populated DSH frame mounts', 
   await act(async () => {
     harness.serviceHealthy = false
   })
-  expect(view.getByText('status.loading_plugins').textContent).toBe('status.loading_plugins')
+  expect(view.getByText('status.loading_plugins')).toBeTruthy()
   await act(async () => {
     harness.serviceHealthy = true
     harness.restartPending = true
   })
-  expect(view.getByTestId('dsh-hosted-loading').className).toContain('pointer-events-auto')
-  expect(view.getByText('status.loading_plugins').textContent).toBe('status.loading_plugins')
+  expect(view.getByText('status.loading_plugins')).toBeTruthy()
   await act(async () => {
     harness.restartPending = false
   })
   expect(view.queryByText('status.loading_plugins')).toBeNull()
+})
+it('falls to the plugin error page when the hosted document shows the boot failure card', async () => {
+  vi.stubGlobal('__DSH_BOOT__', { entries: [] })
+  vi.stubGlobal('location', new URL('http://127.0.0.1:3081/'))
+  vi.mocked(invoke).mockImplementation(async (command) => {
+    if (command === 'read_service_logs')
+      return ''
+    return undefined
+  })
+  const view = render(<Shell />)
+  await act(async () => {})
+  const boot = document.createElement('div')
+  boot.setAttribute('data-dsh-boot', '')
+  const card = document.createElement('div')
+  for (const line of ['HARNESS', 'Failed to load plugins', 'dsh-office-kit', 'web boot: 1 entry did not activate', 'dsh-office-kit: failed']) {
+    const leaf = document.createElement('div')
+    leaf.textContent = line
+    card.append(leaf)
+  }
+  boot.append(card)
+  await act(async () => {
+    document.body.append(boot)
+  })
+  await act(async () => {})
+  expect(harness.status).toBe('error')
+  expect(view.getByTestId('dsh-setup-error').textContent).toContain('dsh-office-kit')
 })

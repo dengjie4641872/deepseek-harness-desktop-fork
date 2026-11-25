@@ -138,7 +138,7 @@ export function PublishPluginDialog(props: PropsWithOverlays) {
                   value={registry}
                   placeholder={t('plugins.publish_registry_placeholder')}
                   aria-label={t('plugins.publish_registry')}
-                  isDisabled={busy}
+                  disabled={busy}
                   onChange={event => setRegistry(event.target.value)}
                 />
                 <If cond={registryInvalid}>

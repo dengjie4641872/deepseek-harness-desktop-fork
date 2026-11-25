@@ -15,6 +15,7 @@ import { DEFAULT_MACHINE_TRANSPORT, REMOTE_ROOT } from '../config/constants'
 import { harnessHome, homeDirPath, hostConfig, machineProfiles, machineRuntimeDeps, machineStates, machineTable, sshDirPath } from '../config/runtime'
 import { MachineId, RemoteError } from '../types/index'
 import { carryWorkspaceAllowlist } from '../utils/allowlist'
+import { readListenerState } from '../utils/instance'
 import { syncBundledPlugins } from '../utils/plugins-sync'
 import { discoverableHosts, loadSshConfigBlocks, lookupSshConfig, resolveSshAuth } from '../utils/ssh-config'
 import { bootstrap } from './bootstrap'
@@ -86,6 +87,10 @@ export const machine = defineService({
 
   profileName(machineId: MachineId): string {
     return safeProfileName(machineProfiles.get(machineId)?.profileName)
+  },
+
+  profile(machineId: MachineId): MachineProfile {
+    return requireProfile(machineId)
   },
 
   setProgress(machineId: MachineId, progress?: RemoteProgress): void {
@@ -232,15 +237,17 @@ export const machine = defineService({
     await Promise.all([...machineStates.keys()].map(id => machine.disconnect(id)))
   },
 
-  async install(machineId: MachineId, signal?: AbortSignal): Promise<RemoteInstallResult> {
+  async install(machineId: MachineId, options: { force?: boolean, ackProfileMismatch?: boolean } = {}, signal?: AbortSignal): Promise<RemoteInstallResult> {
     const profile = requireProfile(machineId)
     requireCapabilities(machineId, profile, ['exec'])
     const target = ensureState(machineId)
     refuseWhileReconnecting(machineId, target)
     if (target.installing === undefined) {
+      if (options.force === true && target.link !== undefined)
+        await machine.disconnect(machineId)
       target.progress = { phase: 'installing' }
       emit(machineId)
-      const attempt = performInstall(machineId, profile, signal)
+      const attempt = performInstall(machineId, profile, options, signal)
       target.installing = attempt.finally(() => {
         delete machineStates.get(machineId)?.installing
       })
@@ -383,9 +390,9 @@ async function openTransportSession(profile: MachineProfile, signal?: AbortSigna
   )
 }
 
-async function readRemoteWebToken(session: RemoteSession): Promise<string | undefined> {
+async function readRemoteWebToken(session: RemoteSession, remotePort: number): Promise<string | undefined> {
   try {
-    const result = await session.exec(remoteWebTokenCommand())
+    const result = await session.exec(remoteWebTokenCommand(remotePort))
     const token = result.stdout.trim()
     return token === '' ? undefined : token
   }
@@ -472,7 +479,7 @@ async function performConnect(machineId: MachineId, profile: MachineProfile, sig
         upstream: `http://127.0.0.1:${tunnel.localPort}`,
         port: target.preferredGatewayPort ?? 0,
         tokenProvider: async (authority) => {
-          const token = await readRemoteWebToken(session)
+          const token = await readRemoteWebToken(session, profile.remotePort)
           return token === undefined ? undefined : `http://${authority}/?token=${token}`
         },
       })
@@ -765,7 +772,7 @@ function giveUp(machineId: MachineId, target: MachineState): void {
   const last = rec?.reasons[rec.reasons.length - 1] ?? target.lastError ?? 'connection failed'
   target.lastError = rec === undefined
     ? redacted(machineId, last)
-    : redacted(machineId, `connect failed after ${rec.reasons.length} attempt(s): ${last}`)
+    : redacted(machineId, `connect failed after ${rec.reasons.length} tries: ${last}`)
   emit(machineId)
   events.append(machineId, 'reconnect', target.lastError, { terminal: 'failed', reason: target.lastError })
 }
@@ -798,7 +805,8 @@ function redacted(machineId: MachineId, text: string): string {
   return out
 }
 
-async function performInstall(machineId: MachineId, profile: MachineProfile, signal?: AbortSignal): Promise<RemoteInstallResult> {
+async function performInstall(machineId: MachineId, profile: MachineProfile, options: { force?: boolean, ackProfileMismatch?: boolean }, signal?: AbortSignal): Promise<RemoteInstallResult> {
+  const force = options.force === true
   const config = hostConfig()
   const target = ensureState(machineId)
   const generation = target.generation
@@ -817,10 +825,21 @@ async function performInstall(machineId: MachineId, profile: MachineProfile, sig
     for (const note of plan.notes)
       onEvent('probe', note)
     await assertRemoteDshVersion(session, true)
+    const profileName = safeProfileName(profile.profileName)
+    if (force) {
+      // 强装会打断端口上的实例。三态发现：认得出且不符时，先要求显式确认（issue #1600 C 策略），
+      // 不再是「错误的档案就硬拦」。确认后放行并记录警告；认不出仍不误判（#1574 口径）。
+      const state = await readListenerState(session, profile.remotePort, profileName)
+      if (state.verdict === 'mismatch' && options.ackProfileMismatch !== true) {
+        throw new Error(`REMOTE_PROFILE_MISMATCH_CONFIRM_REQUIRED: 端口 ${profile.remotePort} 上跑的是远端档案「${state.actual}」，本机这条远端机器配的是「${profileName}」。强制重装会中断该实例，确认后重试。`)
+      }
+      if (state.verdict === 'mismatch')
+        onEvent('probe', `已确认：端口 ${profile.remotePort} 上的实例用的是档案「${state.actual}」，与配置的「${profileName}」不符，继续强制重装`)
+    }
     const missing = missingComponentsOf((await session.exec(checkMissingCommand())).stdout)
     const skips: string[] = []
-    if (missing.length > 0) {
-      onEvent('probe', `缺失组件: ${missing.join(', ')}`)
+    if (missing.length > 0 || force) {
+      onEvent('probe', missing.length > 0 ? `缺失组件: ${missing.join(', ')}` : '重新安装: 按请求强制重装远端三件套')
       skips.push(...await bootstrap.install(session, plan, {
         onEvent,
         onProgress: (progress) => {
@@ -829,7 +848,7 @@ async function performInstall(machineId: MachineId, profile: MachineProfile, sig
           target.progress = progress
           emit(machineId)
         },
-      }, 'install 失败'))
+      }, { force, failureLine: 'install 失败', profileName, remotePort: profile.remotePort }))
       if (generation !== target.generation)
         throw new AttemptCancelled()
     }

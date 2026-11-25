@@ -15,12 +15,14 @@ import type { PatchEntryStripReport, PatchQuarantineReport } from '@/types/plugi
 import type { Profile } from '@/types/profile'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
+import { getCurrentWindow } from '@tauri-apps/api/window'
 import i18next from 'i18next'
 import semver from 'semver'
 import { defineStore } from 'valtio-define'
 import { queryClient } from '@/config/client'
 import { hooks } from '@/config/hooks'
 import { queryKeys } from '@/config/query-keys'
+import { installPercent } from '@/utils/install-percent'
 import { toast } from '@/utils/toast'
 import { isHostedDocument, isHostedServiceDocument } from '@/utils/window-presentation'
 import { harnessUpdater } from '../harness-updater'
@@ -85,7 +87,6 @@ const restartFlight = new SingleFlight<void>()
 const webviewReloadGate = new BoundedReloadGate(WEBVIEW_RELOAD_MAX_ATTEMPTS)
 let webviewRefreshTimer: ReturnType<typeof setTimeout> | undefined
 let policyApprovalKey: string | undefined
-let restartToastKey: string | undefined
 let restartOperationId: string | undefined
 let restartPhase: 'leaving' | 'stopping' | 'loading' | undefined
 const restoreRestartFlight = new SingleFlight<boolean>()
@@ -132,6 +133,13 @@ export const harness = defineStore({
      */
     webviewAliveKey: null as number | null,
     webviewKey: 0,
+    /**
+     * 内核进程代：每次确认 owned 进程退出即自增。
+     *
+     * 内核重启后端口与文档地址常常不变，宿主导航若只比对 URL 就会认为「已经在这个
+     * 地址上」而跳过重挂，页面于是停在旧内核的残缺连接上白屏（issue #1510）。
+     */
+    processGeneration: 0,
     restartPending: false,
     serviceHealthy: false,
     serviceRunning: false,
@@ -161,18 +169,7 @@ export const harness = defineStore({
     },
   },
   actions: {
-    showRestartLoading() {
-      if (restartToastKey !== undefined && toast.isActive(restartToastKey))
-        return
-      restartToastKey = toast(i18next.t('messages.harness_restarting'), {
-        placement: 'bottom end',
-        timeout: 0,
-        sticky: true,
-        isLoading: true,
-      })
-    },
-
-    restoreRestartToast(): Promise<boolean> {
+    restoreRestartOperation(): Promise<boolean> {
       return restoreRestartFlight.run(async () => {
         if (restartOperationId !== undefined)
           return true
@@ -185,23 +182,22 @@ export const harness = defineStore({
           restartOperationId = operation.id
           restartPhase = operation.phase
           this.restartPending = true
-          this.showRestartLoading()
           return true
         }
         catch (error) {
-          console.error('[Harness] restore restart notification failed:', error)
+          console.error('[Harness] restore restart operation failed:', error)
           return false
         }
       })
     },
 
     completeRestartDocument(): Promise<boolean> {
-      return this.finishRestartNotification('success')
+      return this.finishRestartOperation('success')
     },
 
-    finishRestartNotification(outcome: 'success' | 'error', description?: string): Promise<boolean> {
+    finishRestartOperation(outcome: 'success' | 'error', description?: string): Promise<boolean> {
       return finishRestartFlight.run(async () => {
-        await this.restoreRestartToast()
+        await this.restoreRestartOperation()
         const id = restartOperationId
         if (id === undefined)
           return false
@@ -211,19 +207,11 @@ export const harness = defineStore({
             return false
           restartOperationId = undefined
           this.restartPending = false
-          if (restartToastKey !== undefined) {
-            toast.close(restartToastKey)
-            restartToastKey = undefined
-          }
-          if (outcome === 'success' && this.status !== 'error') {
-            toast(i18next.t('messages.harness_restarted'), { placement: 'bottom end', variant: 'success' })
-          }
-          else {
+          if (outcome === 'error' || this.status === 'error')
             toast(i18next.t('messages.harness_restart_failed'), { placement: 'bottom end', variant: 'danger', description: description ?? this.errorMsg })
-          }
         }
         catch (error) {
-          console.error('[Harness] settle restart notification failed:', error)
+          console.error('[Harness] settle restart operation failed:', error)
           return false
         }
         return true
@@ -248,10 +236,17 @@ export const harness = defineStore({
         recovery.listen(),
         this.listenInternalPhase(),
         this.listenProcessExit(),
+        this.listenPluginBootFailure(),
       ])
-      if (isHostedServiceDocument())
+      if (isHostedServiceDocument()) {
+        // 文档即 DSH 时不走 boot，boot 收尾的更新检查也一并消失，核心新版因此
+        // 一直推不出来（导航栏与设置页全靠 updateInfo 渲染入口）。这里补上同一步。
+        await setting.refresh()
+        if (setting.$state.installed)
+          void harnessUpdater.checkForUpdate()
         return
-      await this.restoreRestartToast()
+      }
+      await this.restoreRestartOperation()
       if (restartOperationId !== undefined && (restartPhase === 'leaving' || restartPhase === 'stopping')) {
         this.busyAction = 'restart'
         try {
@@ -279,6 +274,24 @@ export const harness = defineStore({
       }
       catch (err) {
         console.error('[Harness] failed to listen harness-process-exited:', err)
+      }
+    },
+
+    /**
+     * 订阅内嵌 guest 上报的启动失败卡片：`plugin_boot.js.inc` 把上游失败页逐项发出，
+     * 壳层据此走与「文档即 DSH」相同的恢复流程。`dsh://` 事件按窗口投递，必须显式
+     * 声明目标窗口，否则收不到。
+     */
+    async listenPluginBootFailure() {
+      try {
+        await listen<{ label?: string, detail?: string }>('dsh://plugin-boot:failed', ({ payload }) => {
+          if (payload?.detail === undefined || payload.detail === '')
+            return
+          void this.handleWebviewBootFailure(payload.detail)
+        }, { target: { kind: 'Window', label: getCurrentWindow().label } })
+      }
+      catch (err) {
+        console.error('[Harness] failed to listen dsh://plugin-boot:failed:', err)
       }
     },
 
@@ -317,6 +330,7 @@ export const harness = defineStore({
       }
 
       const exitToken = ++bootToken
+      this.processGeneration++
       this.resetFrontendPreload()
       const message = i18next.t(runtimeExitMessageKey(payload.exitCode), {
         code: payload.exitCode,
@@ -517,16 +531,16 @@ export const harness = defineStore({
     async listenInstallProgress(): Promise<UnlistenFn> {
       return listen<InstallProgress>('install-progress', (e) => {
         const payload = e.payload
-        if (payload.percentage < this.installer.percentage) {
+        const percentage = installPercent(payload.percentage, this.installer.percentage)
+        if (percentage < this.installer.percentage)
           return
-        }
         const logs = payload.log
           ? [...this.installer.logs, payload.log].slice(-5)
           : this.installer.logs
         this.installer = {
           title: payload.title || this.installer.title,
           detail: payload.detail || this.installer.detail,
-          percentage: payload.percentage,
+          percentage,
           logs,
         }
       })
@@ -896,7 +910,8 @@ export const harness = defineStore({
 
     /** 进入错误态（供本模块与 harness-updater 模块共用） */
     fail(message: string, logs?: string[], pluginConflictHint?: string, inotifyLimitHint?: string, keepServiceRunning = false, patchLayerHint?: string, heapOomHint?: string) {
-      this.errorMsg = message
+      // 空消息会让错误页只剩一个空白面板，用户与 E2E 都无从判断发生了什么。
+      this.errorMsg = (message ?? '').trim() === '' ? 'errors.unknown_startup_failure' : message
       this.errorLogs = logs ?? []
       this.pluginConflictHint = pluginConflictHint ?? ''
       this.inotifyLimitHint = inotifyLimitHint ?? ''
@@ -905,7 +920,7 @@ export const harness = defineStore({
       this.status = 'error'
       this.serviceRunning = keepServiceRunning
       if (restartOperationId !== undefined)
-        void this.finishRestartNotification('error', message)
+        void this.finishRestartOperation('error', message)
     },
 
     async switchProfile(id: string) {
@@ -940,7 +955,6 @@ export const harness = defineStore({
         if (this.busyAction)
           return
         this.busyAction = 'restart'
-        this.showRestartLoading()
         const previouslyHealthy = this.serviceHealthy
         this.serviceHealthy = false
         try {
@@ -949,10 +963,6 @@ export const harness = defineStore({
           this.restartPending = true
         }
         catch (error) {
-          if (restartToastKey !== undefined) {
-            toast.close(restartToastKey)
-            restartToastKey = undefined
-          }
           this.busyAction = null
           this.serviceHealthy = previouslyHealthy
           toast(i18next.t('messages.harness_restart_failed'), {
@@ -1099,6 +1109,25 @@ export const harness = defineStore({
       finally {
         this.busyAction = null
       }
+    },
+
+    /**
+     * 只刷新承载文档的页面，不碰核心进程。
+     *
+     * 壳层注入形态（生产）下本窗口文档就是那个页面，没有可重挂的子视图：`webviewKey`
+     * 只驱动看门狗与壳层状态，推进它不会重新拉取页面，表现为「点了没反应」。这种形态
+     * 只能整页重载——注入脚本会在新文档上重新挂起壳层。
+     * 独立壳层页（dev）由页面内 `<webview>` 承载，推进重载代次让它重挂即可。
+     */
+    reloadWebview() {
+      if (!this.serviceRunning)
+        return
+      webviewReloadGate.reset()
+      if (isHostedDocument()) {
+        globalThis.location.reload()
+        return
+      }
+      this.refreshWebview()
     },
   },
 })

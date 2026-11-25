@@ -69,7 +69,8 @@
       "dsh-tauri-mobile-ui",
       "dsh-tauri-scheduler",
       "dsh-tauri-pet",
-      "dsh-tauri-worktree"
+      "dsh-tauri-worktree",
+      "dsh-tauri-rightclick"
     ],
     "built-in": [
       {
@@ -82,49 +83,43 @@
         "id": "dsh-tauri",
         "spec": "dsh-tauri",
         "name": "DSH Tauri",
-        "repo": "https://github.com/dsh-tauri-desk/dsh-tauri-plugins/tree/main/packages/dsh-tauri"
+        "repo": "https://github.com/dsh-tauri/dsh-tauri-plugins/tree/main/packages/dsh-tauri"
       },
       {
         "id": "dsh-tauri-ui",
         "spec": "dsh-tauri-ui",
         "name": "DSH Tauri UI",
-        "repo": "https://github.com/dsh-tauri-desk/dsh-tauri-plugins/tree/main/packages/dsh-tauri-ui"
+        "repo": "https://github.com/dsh-tauri/dsh-tauri-plugins/tree/main/packages/dsh-tauri-ui"
       },
       {
         "id": "dsh-tauri-extension",
         "spec": "dsh-tauri-extension",
         "name": "DSH Tauri Extension",
-        "repo": "https://github.com/dsh-tauri-desk/dsh-tauri-plugins/tree/main/packages/dsh-tauri-extension"
+        "repo": "https://github.com/dsh-tauri/dsh-tauri-plugins/tree/main/packages/dsh-tauri-extension"
       },
       {
         "id": "dsh-tauri-archive",
         "spec": "dsh-tauri-archive",
         "name": "DSH Tauri Archive",
-        "repo": "https://github.com/dsh-tauri-desk/dsh-tauri-plugins/tree/main/packages/dsh-tauri-archive"
-      },
-      {
-        "id": "dsh-tauri-rightclick",
-        "spec": "dsh-tauri-rightclick",
-        "name": "DSH Tauri Rightclick Menu",
-        "repo": "https://github.com/dsh-tauri-desk/dsh-tauri-plugins/tree/main/packages/dsh-tauri-rightclick"
+        "repo": "https://github.com/dsh-tauri/dsh-tauri-plugins/tree/main/packages/dsh-tauri-archive"
       },
       {
         "id": "dsh-tauri-model",
         "spec": "dsh-tauri-model",
         "name": "DSH Tauri Model",
-        "repo": "https://github.com/dsh-tauri-desk/dsh-tauri-plugins/tree/main/packages/dsh-tauri-model"
+        "repo": "https://github.com/dsh-tauri/dsh-tauri-plugins/tree/main/packages/dsh-tauri-model"
       },
       {
         "id": "dsh-tauri-remote",
         "spec": "dsh-tauri-remote",
         "name": "DSH Tauri Remote",
-        "repo": "https://github.com/dsh-tauri-desk/deepseek-harness-desktop/tree/main/packages/dsh-tauri-remote"
+        "repo": "https://github.com/dsh-tauri/deepseek-harness-desktop/tree/main/packages/dsh-tauri-remote"
       },
       {
         "id": "dsh-tauri-notification",
         "spec": "dsh-tauri-notification",
         "name": "DSH Tauri Notification",
-        "repo": "https://github.com/dsh-tauri-desk/deepseek-harness-desktop/tree/main/packages/dsh-tauri-notification"
+        "repo": "https://github.com/dsh-tauri/deepseek-harness-desktop/tree/main/packages/dsh-tauri-notification"
       }
     ],
     "preset": [
@@ -169,31 +164,12 @@
         "version": "latest"
       },
       {
-        "id": "dsh-ops",
-        "spec": "dsh-ops",
-        "name": "DSH Optimize",
-        "description": "dsh-ops 底层操作工具插件，旨在减少 Token 消耗与任务耗时。 ｜ A toolkit for low-level operations in DSH, designed to reduce token usage and task execution time.",
-        "repo": "https://github.com/T-Auto/dsh-ops",
-        "recommended": true,
-        "checked": false,
-        "version": "latest"
-      },
-      {
-        "id": "dsh-third-kernel",
-        "spec": "dsh-third-kernel@0.1.0",
-        "name": "DSH Third Kernel",
-        "description": "接入本机已登录的 Codex 与 Claude Code，切换第三方内核会话、模型与推理强度，沿用 DSH 会话权限。 ｜ Use local Codex and Claude Code kernels with native model selection, reasoning controls, and DSH session permissions.",
-        "repo": "https://github.com/hairyf/dsh-third-kernel",
-        "recommended": true,
-        "checked": false
-      },
-      {
         "id": "dshmarket",
         "spec": "dshmarket",
         "name": "DSH Market",
         "repo": "https://github.com/dsh-market/dsh-market",
         "description": "The plugin market inside DeepSeek Harness — browse, search, one-click install · DSH 可视化插件市场",
-        "recommended": false,
+        "recommended": true,
         "checked": false,
         "version": "latest"
       },
@@ -216,6 +192,15 @@
         "recommended": false,
         "checked": false,
         "version": "latest"
+      },
+      {
+        "id": "dsh-third-kernel",
+        "spec": "dsh-third-kernel@0.1.0",
+        "name": "DSH Third Kernel",
+        "description": "接入本机已登录的 Codex 与 Claude Code，切换第三方内核会话、模型与推理强度，沿用 DSH 会话权限。 ｜ Use local Codex and Claude Code kernels with native model selection, reasoning controls, and DSH session permissions.",
+        "repo": "https://github.com/hairyf/dsh-third-kernel",
+        "recommended": false,
+        "checked": false
       },
       {
         "id": "@changfenhuang/dsh-genui",

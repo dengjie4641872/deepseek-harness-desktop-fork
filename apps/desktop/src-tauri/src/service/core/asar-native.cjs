@@ -9,6 +9,7 @@ const { fileURLToPath, pathToFileURL } = require('node:url')
 const { promisify } = require('node:util')
 const workerThreads = require('node:worker_threads')
 
+const CACHE_VERSION = '2'
 const registrations = new Map()
 
 module.exports = function registerNativePackages(archive, cache) {
@@ -28,7 +29,19 @@ module.exports = function registerNativePackages(archive, cache) {
     return null
   }
 
+  // 提升依赖复制进物化目录后，路径不再与归档一一对应（cache/<pkg>/node_modules/a 来自
+  // 归档根 node_modules/a）。这里记录副本 → 真实来源，才能让 resolve hook 还原到存在的文件。
+  const sources = new Map()
+
   function original(filename) {
+    let best
+    for (const [copy, source] of sources) {
+      const entry = relative(copy, filename)
+      if (entry !== null && (best === undefined || copy.length > best.copy.length))
+        best = { copy, source, entry }
+    }
+    if (best)
+      return path.join(best.source, best.entry)
     const entry = relative(cache, filename)
     return entry === null ? filename : path.join(archive, entry)
   }
@@ -75,28 +88,43 @@ module.exports = function registerNativePackages(archive, cache) {
   }
 
   const refused = new Set()
-  function refuseElectronLinuxSharp(root) {
-    const name = `@img/${path.basename(root)}`
-    if (process.platform !== 'linux'
-      || process.versions.electron === undefined
-      || path.basename(path.dirname(root)) !== '@img'
-      || !/^sharp-(?:libvips-)?linux/.test(path.basename(root)))
-      return
+  function refuse(name, message, log) {
     if (!refused.has(name)) {
       refused.add(name)
-      console.error(`[asar-native] refusing ${name}: Electron's bundled glibc conflicts with sharp's prebuilt Linux binaries and terminates the Harness process, so image decoders stay unavailable (issue #1490)`)
+      console.error(log)
     }
-    throw Object.assign(
-      new Error(`${name} is disabled under Electron on Linux: its prebuilt binaries conflict with Electron's bundled glibc and terminate the Harness process (issue #1490)`),
-      { code: 'ERR_DSH_SHARP_ELECTRON_LINUX' },
+    throw Object.assign(new Error(message), { code: 'ERR_DSH_SHARP_ELECTRON_LINUX' })
+  }
+
+  function refuseElectronLinuxSharp(root) {
+    if (process.platform !== 'linux' || process.versions.electron === undefined)
+      return
+    const base = path.basename(root)
+    if (base === 'sharp') {
+      if (!fs.existsSync(path.join(archive, 'node_modules', '@img', 'sharp-wasm32'))) {
+        refuse(
+          'sharp',
+          `sharp is disabled under Electron on Linux: its prebuilt native decoders conflict with Electron's bundled glibc and terminate the Harness process (issue #1504). Reinstalling or rebuilding sharp cannot fix this: image features are unavailable, and every other feature keeps working.`,
+          `[asar-native] refusing sharp: the archive carries no @img/sharp-wasm32 fallback, so image decoding stays unavailable under Electron on Linux and reinstalling sharp cannot help (issue #1504)`,
+        )
+      }
+      return
+    }
+    if (path.basename(path.dirname(root)) !== '@img' || !/^sharp-(?:libvips-)?linux/.test(base))
+      return
+    const name = `@img/${base}`
+    refuse(
+      name,
+      `${name} is disabled under Electron on Linux: its prebuilt binaries conflict with Electron's bundled glibc and terminate the Harness process (issue #1490)`,
+      `[asar-native] refusing ${name}: Electron's bundled glibc conflicts with sharp's prebuilt Linux binaries and terminates the Harness process, so image decoders stay unavailable (issue #1490)`,
     )
   }
 
-  function copy(source, destination) {
+  function copy(source, destination, excludeNodeModules = true) {
     const stat = fs.lstatSync(source)
     if (stat.isSymbolicLink()) {
       if (archived) {
-        copy(fs.realpathSync(source), destination)
+        copy(fs.realpathSync(source), destination, excludeNodeModules)
         return
       }
       let target = fs.readlinkSync(source)
@@ -109,8 +137,8 @@ module.exports = function registerNativePackages(archive, cache) {
     else if (stat.isDirectory()) {
       fs.mkdirSync(destination, { recursive: true })
       for (const entry of fs.readdirSync(source)) {
-        if (entry !== 'node_modules')
-          copy(path.join(source, entry), path.join(destination, entry))
+        if (entry !== 'node_modules' || !excludeNodeModules)
+          copy(path.join(source, entry), path.join(destination, entry), excludeNodeModules)
       }
       fs.chmodSync(destination, stat.mode)
     }
@@ -120,13 +148,138 @@ module.exports = function registerNativePackages(archive, cache) {
     }
   }
 
+  function declarations(root) {
+    const declared = new Map()
+    const filename = path.join(root, 'package.json')
+    if (fs.existsSync(filename)) {
+      try {
+        const manifest = JSON.parse(fs.readFileSync(filename, 'utf8'))
+        for (const field of [manifest.dependencies, manifest.optionalDependencies]) {
+          if (field && typeof field === 'object') {
+            for (const name of Object.keys(field)) declared.set(name, name.split('/'))
+          }
+        }
+      }
+      catch {}
+    }
+    const nested = path.join(root, 'node_modules')
+    if (fs.existsSync(nested)) {
+      for (const entry of fs.readdirSync(nested)) {
+        if (entry.startsWith('.'))
+          continue
+        if (!entry.startsWith('@')) {
+          if (!declared.has(entry))
+            declared.set(entry, [entry])
+          continue
+        }
+        const scope = path.join(nested, entry)
+        for (const name of fs.readdirSync(scope)) {
+          if (!name.startsWith('.'))
+            declared.set(`${entry}/${name}`, [entry, name])
+        }
+      }
+    }
+    return declared
+  }
+
+  function locate(root, segments) {
+    const inside = path.join(root, 'node_modules', ...segments)
+    if (fs.existsSync(inside))
+      return inside
+    const entry = relative(archive, root)
+    if (entry === null)
+      return null
+    const parts = entry === '' ? [] : entry.split(path.sep)
+    for (let index = parts.length - 1; index >= 0; index--) {
+      const candidate = path.join(archive, ...parts.slice(0, index), 'node_modules', ...segments)
+      if (fs.existsSync(candidate))
+        return candidate
+    }
+    return null
+  }
+
+  /// 依赖按「解析到它的那个包」的私有目录落地：owner 的目录相对归档的路径 P 对应
+  /// staging/P，于是依赖落 staging/P/node_modules/<name>，与 node 在归档里的查找顺序
+  /// 完全一致。按来源目录而不是包名区分，两个版本因此各留一份，不会互相顶掉。
+  ///
+  /// node 只向上查找：沿所有者的祖先链找最近的同名副本，同源就直接复用；整条链上都
+  /// 没有这个名字时放到 staging 顶层，所有后代都看得见，共享依赖因此只落一份，菱形
+  /// 依赖图不会按路径数展开；被不同来源遮住时才落到所有者自己目录下，保留最近遮蔽。
+  ///
+  /// 返回「相对 staging 的副本路径 → 归档内真实来源」，物化完成后由调用方登记到 sources。
+  function hoist(root, staging) {
+    const copies = []
+    const top = { names: new Map(), parent: null, target: staging }
+    const pending = [{ directory: root, scope: top, chain: new Set() }]
+    while (pending.length > 0) {
+      const { directory, scope, chain } = pending.shift()
+      for (const [name, segments] of declarations(directory)) {
+        const source = locate(directory, segments)
+        if (!source)
+          continue
+        let nearest = scope
+        while (nearest && !nearest.names.has(name))
+          nearest = nearest.parent
+        const visible = nearest?.names.get(name)
+        if (visible === source)
+          continue
+        // 同一来源在同一遮蔽下重新出现只会无限展开（版本交替的循环依赖），到此为止。
+        const state = `${source}\0${visible ?? ''}`
+        if (chain.has(state))
+          continue
+        const owner = nearest || source === path.join(directory, 'node_modules', ...segments) ? scope : top
+        const destination = path.join(owner.target, 'node_modules', ...segments)
+        // 包自身的 node_modules 已由 copy(root, staging, false) 原样带入，这里只补
+        // 被提升到归档根、因此不在私有目录里的那些；重复写同一目标会让 publish 的
+        // rename 撞上仍被打开的文件（Windows 上表现为 EPERM）。
+        if (!fs.existsSync(destination)) {
+          fs.mkdirSync(path.dirname(destination), { recursive: true })
+          copy(source, destination, false)
+          copies.push({ relative: path.relative(staging, destination), source })
+        }
+        owner.names.set(name, source)
+        pending.push({ directory: source, scope: { names: new Map(), parent: owner, target: destination }, chain: new Set(chain).add(state) })
+      }
+    }
+    return copies
+  }
+
+  /// `parent` 是否等于 `target` 或位于它的祖先链上：Node 的查找顺序就是这条链。
+  function isAncestor(parent, target) {
+    const relative = path.relative(parent, target)
+    return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative))
+  }
+
+  function complete(destination) {
+    const marker = path.join(destination, '.dsh-native-complete')
+    if (!fs.existsSync(marker))
+      return false
+    try {
+      return fs.readFileSync(marker, 'utf8') === CACHE_VERSION
+    }
+    catch {
+      return false
+    }
+  }
+
+  function publish(staging, destination) {
+    if (fs.existsSync(destination) && !complete(destination))
+      fs.rmSync(destination, { recursive: true, force: true })
+    try {
+      fs.renameSync(staging, destination)
+    }
+    catch (error) {
+      if (!complete(destination))
+        throw error
+    }
+  }
+
   function materialize(root) {
     const entry = path.relative(archive, root)
     const destination = path.join(cache, entry)
     if (completed.has(root))
       return destination
-    const marker = path.join(destination, '.dsh-native-complete')
-    if (!fs.existsSync(marker)) {
+    if (!complete(destination)) {
       const parts = entry.split(path.sep)
       for (let index = 0; index < parts.length; index++) {
         if (parts[index] !== 'node_modules')
@@ -138,15 +291,12 @@ module.exports = function registerNativePackages(archive, cache) {
       fs.mkdirSync(path.dirname(destination), { recursive: true })
       const staging = fs.mkdtempSync(`${destination}.stage-`)
       try {
-        copy(root, staging)
-        fs.writeFileSync(path.join(staging, '.dsh-native-complete'), '1')
-        try {
-          fs.renameSync(staging, destination)
-        }
-        catch (error) {
-          if (!fs.existsSync(marker))
-            throw error
-        }
+        copy(root, staging, false)
+        const copies = hoist(root, staging)
+        fs.writeFileSync(path.join(staging, '.dsh-native-complete'), CACHE_VERSION)
+        publish(staging, destination)
+        for (const copy of copies)
+          sources.set(path.join(destination, copy.relative), copy.source)
       }
       finally {
         fs.rmSync(staging, { recursive: true, force: true })
@@ -161,9 +311,8 @@ module.exports = function registerNativePackages(archive, cache) {
   function resolveFromArchive(request, parent, ...options) {
     if (parent?.filename) {
       const filename = original(parent.filename)
-      if (filename !== parent.filename) {
+      if (filename !== parent.filename)
         parent = Object.assign(Object.create(parent), { filename, paths: parent.paths?.map(original) })
-      }
     }
     return resolveFilename.call(this, request, parent, ...options)
   }
@@ -176,9 +325,8 @@ module.exports = function registerNativePackages(archive, cache) {
         const parent = fileURLToPath(parentURL)
         const sourceParent = original(parent)
         parentURL = pathToFileURL(sourceParent).href
-        if (parent !== sourceParent && context.conditions.includes('require')) {
+        if (parent !== sourceParent && context.conditions.includes('require'))
           specifier = createRequire(parentURL).resolve(specifier)
-        }
       }
       if (specifier.startsWith('file:'))
         specifier = pathToFileURL(original(fileURLToPath(specifier))).href
@@ -195,6 +343,23 @@ module.exports = function registerNativePackages(archive, cache) {
       return { ...result, url: pathToFileURL(path.join(materialize(root), path.relative(root, filename))).href }
     },
   })
+
+  function inside(filename) {
+    const resolved = path.resolve(filename)
+    return relative(archive, resolved) !== null || relative(cache, resolved) !== null
+  }
+
+  function entrypoint(filename, candidates) {
+    const source = filename instanceof URL ? (filename.protocol === 'file:' ? fileURLToPath(filename) : null) : filename
+    if (typeof source === 'string' && inside(source))
+      return true
+    return candidates.some(arg => typeof arg === 'string' && /\.[cm]?js$/.test(arg) && inside(arg))
+  }
+
+  function environment(options) {
+    return { ...options, env: { ...(options.env || process.env), DSH_CORE_ARCHIVE: archive, DSH_CORE_NATIVE_CACHE: cache } }
+  }
+
   function wrapChildProcess(name, method) {
     return function nativeChildProcess(filename, args, ...rest) {
       if (name === 'fork' && !Array.isArray(args)) {
@@ -202,22 +367,20 @@ module.exports = function registerNativePackages(archive, cache) {
         args = []
       }
       if (name === 'fork') {
-        const source = original(filename instanceof URL ? fileURLToPath(filename) : filename)
-        if (relative(archive, source) !== null && (!rest[0]?.execPath || path.resolve(rest[0].execPath) === process.execPath)) {
+        if (entrypoint(filename, []) && (!rest[0]?.execPath || path.resolve(rest[0].execPath) === process.execPath)) {
           const options = rest[0] || {}
-          rest[0] = { ...options, execArgv: [...(options.execArgv || process.execArgv)], env: { ...(options.env || process.env), DSH_CORE_ARCHIVE: archive, DSH_CORE_NATIVE_CACHE: cache } }
+          rest[0] = environment({ ...options, execArgv: [...(options.execArgv || process.execArgv)] })
           if (!rest[0].execArgv.includes(__filename))
             rest[0].execArgv.push('--require', __filename)
         }
       }
-      else if (path.resolve(filename) === process.execPath && Array.isArray(args) && args.some(arg => typeof arg === 'string' && /\.[cm]?js$/.test(arg) && relative(archive, path.resolve(arg)) !== null)) {
+      else if (path.resolve(filename) === process.execPath && Array.isArray(args) && entrypoint(null, args)) {
         args = [...args]
         if (!args.includes(__filename))
           args.unshift('--require', __filename)
         if (typeof rest[0] === 'function')
           rest.unshift({})
-        const options = rest[0] || {}
-        rest[0] = { ...options, env: { ...(options.env || process.env), DSH_CORE_ARCHIVE: archive, DSH_CORE_NATIVE_CACHE: cache } }
+        rest[0] = environment(rest[0] || {})
       }
       else {
         const root = packageRoot(filename)
@@ -241,8 +404,7 @@ module.exports = function registerNativePackages(archive, cache) {
   const Worker = workerThreads.Worker
   workerThreads.Worker = class extends Worker {
     constructor(filename, options = {}) {
-      const source = filename instanceof URL ? (filename.protocol === 'file:' ? fileURLToPath(filename) : null) : filename
-      if (!options.eval && typeof source === 'string' && relative(archive, original(path.resolve(source))) !== null) {
+      if (!options.eval && entrypoint(filename, [])) {
         const execArgv = [...(options.execArgv || [])]
         if (!execArgv.includes(__filename))
           execArgv.push('--require', __filename)
@@ -272,7 +434,7 @@ module.exports = function registerNativePackages(archive, cache) {
     const target = process.argv.slice(delimiter + 2)
     if (target.includes(__filename))
       return
-    if (!target.some(arg => /\.[cm]?js$/.test(arg) && relative(archive, path.resolve(arg)) !== null))
+    if (!entrypoint(null, target))
       return
     process.argv.splice(delimiter + 2, 0, '--require', __filename)
   }

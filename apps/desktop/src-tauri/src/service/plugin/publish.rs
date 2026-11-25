@@ -9,7 +9,7 @@ use crate::{AppHandle, config};
 
 const OUTPUT_LIMIT: usize = 4000;
 
-#[derive(Serialize)]
+#[derive(Debug, Serialize)]
 pub struct PublishPackage {
     pub name: String,
     pub version: String,
