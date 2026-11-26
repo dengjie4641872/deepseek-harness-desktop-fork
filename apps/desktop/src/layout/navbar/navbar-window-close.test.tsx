@@ -18,6 +18,7 @@ const { userAgent, native, toggleDevtools } = vi.hoisted(() => {
 vi.mock('@/store', () => ({ store: { desktopUpdater: { updateInfo: null }, setting: { zoom: vi.fn() } } }))
 vi.mock('valtio-define', () => ({ useStore: (value: unknown) => value }))
 vi.mock('@tanstack/react-query', () => ({
+  useMutation: () => ({ mutate: vi.fn(), isPending: false }),
   useQuery: () => ({ data: [] }),
   useQueryClient: () => ({ ensureQueryData: () => Promise.resolve('dsh-tauri') }),
 }))

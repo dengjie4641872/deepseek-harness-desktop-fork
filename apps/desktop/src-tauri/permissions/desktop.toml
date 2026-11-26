@@ -124,6 +124,9 @@ commands.allow = [
   "remote_open_window",
   "get_force_xwayland",
   "set_force_xwayland",
+  "backend_login",
+  "backend_me",
+  "backend_logout",
 ]
 
 [[permission]]

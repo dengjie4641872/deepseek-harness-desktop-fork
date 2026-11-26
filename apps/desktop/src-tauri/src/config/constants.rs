@@ -59,6 +59,9 @@ pub const DSH_PORT: u16 = 3080;
 /// 争用同一个 3080 端口冲突。
 pub const DSH_DEV_PORT: u16 = 3081;
 
+/// 后台（Java）服务地址：登录会话由宿主转发并持有，不进入 `Setting`
+pub const BACKEND_URL: &str = "http://127.0.0.1:3090";
+
 /// 官方 Harness 用户数据目录名：release 构建的 `$DSH_HOME` 默认目录（`~/.dsh`，
 /// 与官方 node 安装保持一致）。
 pub const DSH_HOME_DIR_NAME: &str = ".dsh";

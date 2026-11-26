@@ -1,3 +1,4 @@
+export * from './backend'
 export * from './core'
 export * from './data-dir'
 export * from './deps-root'

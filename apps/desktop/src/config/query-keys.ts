@@ -39,6 +39,8 @@ export const queryKeys = {
   dataDirEntries: ['data_dir_entries'] as const,
   /** 依赖（核心运行时）安装根（issue #1285） */
   dependenciesRoot: ['dependencies_root'] as const,
+  /** 后台（Java）服务当前登录账号 */
+  backendMe: ['backend_me'] as const,
   remoteMachines: ['remote_machines'] as const,
   remoteEvents: ['remote_events'] as const,
   remoteCoreVersions: ['remote_core_versions'] as const,

@@ -1476,6 +1476,9 @@ pub fn handler() -> impl Fn(Invoke<ElectronRuntime>) -> bool + Send + Sync + 'st
         crate::bridge::remote::get_remote_shell_state,
         crate::bridge::remote_bridge_ping,
         crate::bridge::remote_open_window,
+        crate::bridge::backend_login,
+        crate::bridge::backend_me,
+        crate::bridge::backend_logout,
     ];
     move |invoke| {
         let webview = invoke.message.webview_ref();

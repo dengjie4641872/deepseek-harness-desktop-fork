@@ -23,6 +23,7 @@ import { useDshStyle } from '@/hooks/use-dsh-style'
 import { useHelpActions } from '@/hooks/use-help-menu'
 import { useListen } from '@/hooks/use-listen'
 import { onDragRegionPointerDown, useMacOSFullscreen } from '@/hooks/use-window-chrome'
+import { NavbarAccount } from '@/layout/navbar/account'
 import { RemoteShare } from '@/layout/remote/share'
 import { RemoteSwitcher } from '@/layout/remote/switcher'
 import { store } from '@/store'
@@ -473,6 +474,8 @@ export function Navbar({ onRemoteChange, sidebarCollapsed = false, onToggleSideb
       </If>
 
       <RemoteSwitcher onChange={onRemoteChange} visible={onToggleSidebar != null} onManage={onOpenMachineManager} onSync={onOpenSyncToRemote} />
+
+      <NavbarAccount />
 
       <If cond={!IS_MACOS}>
         <WindowControls />
